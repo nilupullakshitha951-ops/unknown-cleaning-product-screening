@@ -2,9 +2,22 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+from pathlib import Path
 from io import BytesIO
+from datetime import datetime
+
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
+
+
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
 
 st.set_page_config(
     page_title="Unknown Cleaning Product Screening",
@@ -12,15 +25,87 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("🧪 Unknown Cleaning Product Identification System")
-st.subheader("Machine Learning-Based Chemical Fingerprinting")
-
-st.info(
-    "This system is designed for preliminary identification "
-    "and reference-based screening of unknown cleaning products."
+st.title("🧪 UNKNOWN CLEANING PRODUCT SCREENING")
+st.caption(
+    "Chemical Fingerprinting | Machine Learning | "
+    "Physicochemical Screening"
 )
 
+DATA_PATH = Path(__file__).parent / "cleaning_products_training_demo.csv"
+
+FEATURES = ["Mean_pH", "Mean_EC", "Mean_Density"]
+TARGET = "Category"
+
+CATEGORY_NAMES = {
+    "DW": "Dishwashing Liquid",
+    "LD": "Laundry Detergent",
+    "FC": "Floor Cleaner",
+    "GC": "Glass Cleaner"
+}
+
+# --------------------------------------------------
+# LOAD DEMO DATASET AND TRAIN MODEL
+# --------------------------------------------------
+
+@st.cache_data
+def load_data():
+    data = pd.read_csv(DATA_PATH)
+
+    required = FEATURES + [TARGET]
+
+    if not all(col in data.columns for col in required):
+        raise ValueError("Dataset columns do not match the required format.")
+
+    data = data[required].copy()
+
+    for col in FEATURES:
+        data[col] = pd.to_numeric(data[col], errors="coerce")
+
+    data = data.dropna()
+
+    if data[TARGET].nunique() < 2:
+        raise ValueError("Not enough categories in the dataset.")
+
+    return data
+
+
+@st.cache_resource
+def train_model():
+    data = load_data()
+
+    model = make_pipeline(
+        StandardScaler(),
+        RandomForestClassifier(
+            n_estimators=200,
+            random_state=42,
+            class_weight="balanced"
+        )
+    )
+
+    model.fit(data[FEATURES], data[TARGET])
+
+    return model
+
+
+try:
+    dataset = load_data()
+    model = train_model()
+    model_ready = True
+    model_error = None
+
+except Exception as e:
+    model_ready = False
+    model_error = str(e)
+    dataset = None
+    model = None
+
+
+# --------------------------------------------------
+# SIDEBAR NAVIGATION
+# --------------------------------------------------
+
 st.sidebar.title("Navigation")
+
 page = st.sidebar.radio(
     "Select Section",
     [
@@ -32,191 +117,435 @@ page = st.sidebar.radio(
     ]
 )
 
-if "sample" not in st.session_state:
-    st.session_state.sample = None
+st.sidebar.divider()
+
+st.sidebar.caption("Dataset: Demo only")
+st.sidebar.caption("Samples: 32 (expected)")
+st.sidebar.caption("Categories: 4")
+
+if not model_ready:
+    st.error(
+        "ML model is not available. Check the dataset file "
+        "and its column names."
+    )
+    st.code(model_error)
+
+
+# --------------------------------------------------
+# SAMPLE ANALYSIS
+# --------------------------------------------------
 
 if page == "Sample Analysis":
 
-    st.header("1. Sample Information")
+    st.header("1. Unknown Sample Analysis")
 
-    sample_id = st.text_input("Sample ID", "UNKNOWN_001")
-    batch = st.text_input("Batch Number (Optional)")
-    date = st.date_input("Analysis Date")
+    with st.form("sample_form"):
 
-    st.header("2. Physicochemical Measurements")
+        sample_id = st.text_input("Sample ID", "UNKNOWN_01")
 
-    col1, col2, col3 = st.columns(3)
+        col1, col2, col3 = st.columns(3)
 
-    with col1:
-        ph = st.number_input(
-            "pH",
-            min_value=0.0,
-            max_value=14.0,
-            value=7.0
-        )
+        with col1:
+            ph = st.number_input(
+                "pH",
+                min_value=0.0,
+                max_value=14.0,
+                value=7.0
+            )
 
-    with col2:
-        ec = st.number_input(
-            "Electrical Conductivity (µS/cm)",
-            min_value=0.0,
-            value=1000.0
-        )
+        with col2:
+            ec = st.number_input(
+                "Electrical Conductivity (µS/cm)",
+                min_value=0.0,
+                value=1000.0
+            )
 
-    with col3:
-        density = st.number_input(
-            "Density (g/mL)",
-            min_value=0.0,
-            value=1.0
-        )
+        with col3:
+            density = st.number_input(
+                "Density (g/mL)",
+                min_value=0.0,
+                value=1.0
+            )
 
-    if st.button("Save Sample Measurements", type="primary"):
+        submitted = st.form_submit_button("Analyse Unknown Sample")
 
-        st.session_state.sample = {
-            "Sample ID": sample_id,
-            "Batch": batch,
-            "Date": str(date),
-            "pH": ph,
-            "EC (µS/cm)": ec,
-            "Density (g/mL)": density
-        }
+    if submitted:
 
-        st.success("Sample measurements saved successfully.")
+        if not model_ready:
+            st.error("Model is unavailable.")
 
-    if st.session_state.sample:
-        st.subheader("Saved Sample")
-        st.dataframe(
-            pd.DataFrame([st.session_state.sample]),
-            use_container_width=True
-        )
+        else:
+
+            unknown = pd.DataFrame(
+                [[ph, ec, density]],
+                columns=FEATURES
+            )
+
+            prediction = model.predict(unknown)[0]
+
+            probabilities = model.predict_proba(unknown)[0]
+
+            classes = model.classes_
+
+            confidence = float(max(probabilities)) * 100
+
+            result = {
+                "Sample_ID": sample_id,
+                "pH": ph,
+                "EC": ec,
+                "Density": density,
+                "Predicted_Category": prediction,
+                "Confidence": confidence,
+                "Prediction_Type": "DEMO ONLY"
+            }
+
+            st.session_state["sample_result"] = result
+
+            st.subheader("Prediction Result")
+
+            st.metric(
+                "Predicted Product Category",
+                CATEGORY_NAMES.get(
+                    prediction,
+                    str(prediction)
+                )
+            )
+
+            st.metric(
+                "Model Confidence",
+                f"{confidence:.2f}%"
+            )
+
+            st.warning(
+                "DEMO ONLY: This prediction is generated using "
+                "a simulated training dataset. It is not a "
+                "validated identification of a real product."
+            )
+
+            probability_table = pd.DataFrame({
+                "Category": [
+                    CATEGORY_NAMES.get(c, str(c))
+                    for c in classes
+                ],
+                "Probability (%)": probabilities * 100
+            })
+
+            st.subheader("Category Probability")
+            st.dataframe(
+                probability_table,
+                use_container_width=True
+            )
+
+
+# --------------------------------------------------
+# FTIR ANALYSIS
+# --------------------------------------------------
 
 elif page == "FTIR Analysis":
 
-    st.header("3. FTIR Spectral Analysis")
+    st.header("2. FTIR Spectral Data Analysis")
 
     st.write(
-        "Upload a CSV file containing FTIR wavenumber "
-        "and intensity measurements."
+        "Upload an FTIR CSV file containing wavenumber "
+        "and intensity/absorbance values."
     )
 
-    ftir_file = st.file_uploader(
+    uploaded_ftir = st.file_uploader(
         "Upload FTIR CSV",
         type=["csv"]
     )
 
-    if ftir_file is not None:
+    if uploaded_ftir:
+
         try:
-            ftir_data = pd.read_csv(ftir_file)
+            ftir_data = pd.read_csv(uploaded_ftir)
 
-            st.write("Uploaded FTIR Data")
-            st.dataframe(ftir_data.head(20))
+            st.subheader("Uploaded Spectral Data")
 
-            st.success(
-                "FTIR file uploaded. Spectral validation "
-                "and reference matching are not yet enabled."
+            st.dataframe(
+                ftir_data.head(30),
+                use_container_width=True
             )
 
-        except Exception as error:
-            st.error(f"Unable to read file: {error}")
+            st.write("Dataset shape:", ftir_data.shape)
+
+            st.subheader("Numerical Summary")
+
+            st.dataframe(
+                ftir_data.describe(),
+                use_container_width=True
+            )
+
+            numeric_data = ftir_data.select_dtypes(
+                include=np.number
+            )
+
+            if numeric_data.shape[1] >= 2:
+
+                st.subheader("FTIR Spectrum")
+
+                st.line_chart(
+                    numeric_data.set_index(
+                        numeric_data.columns[0]
+                    ).iloc[:, 0]
+                )
+
+            st.info(
+                "This section displays uploaded spectral data. "
+                "It does not yet perform validated FTIR library "
+                "matching or chemical ingredient identification."
+            )
+
+        except Exception as e:
+            st.error(f"Unable to read CSV: {e}")
+
+
+# --------------------------------------------------
+# ML MODEL EVALUATION
+# --------------------------------------------------
 
 elif page == "ML Model Evaluation":
 
-    st.header("4. Machine Learning Model Evaluation")
+    st.header("3. Machine Learning Model Information")
 
-    st.write("Planned classification models:")
+    if model_ready:
 
-    models = [
-        "Logistic Regression",
-        "K-Nearest Neighbors",
-        "Support Vector Machine",
-        "Random Forest"
-    ]
+        st.write("Training dataset shape:", dataset.shape)
 
-    for model in models:
-        st.write("•", model)
+        st.write("Input features:", FEATURES)
 
-    st.warning(
-        "Model training is not available yet. "
-        "A verified, labelled training dataset is required."
-    )
+        st.write(
+            "Categories:",
+            dataset[TARGET].unique().tolist()
+        )
 
-    st.write("Planned evaluation metrics:")
-    st.write(
-        "Accuracy, Precision, Recall, F1-score, "
-        "Balanced Accuracy and Confusion Matrix."
-    )
+        st.subheader("Category Distribution")
+
+        st.bar_chart(
+            dataset[TARGET].value_counts()
+        )
+
+        st.subheader("Model Information")
+
+        st.write("Algorithm: Random Forest Classifier")
+        st.write("Number of trees: 200")
+        st.write("Feature scaling: StandardScaler")
+        st.write("Training data: Simulated demonstration data")
+
+        minimum_class_count = dataset[TARGET].value_counts().min()
+
+        if minimum_class_count >= 2:
+
+            folds = min(4, int(minimum_class_count))
+
+            cv = StratifiedKFold(
+                n_splits=folds,
+                shuffle=True,
+                random_state=42
+            )
+
+            evaluation_model = make_pipeline(
+                StandardScaler(),
+                RandomForestClassifier(
+                    n_estimators=200,
+                    random_state=42,
+                    class_weight="balanced"
+                )
+            )
+
+            scores = cross_val_score(
+                evaluation_model,
+                dataset[FEATURES],
+                dataset[TARGET],
+                cv=cv,
+                scoring="accuracy"
+            )
+
+            st.subheader("Demo Cross-Validation")
+
+            st.metric(
+                "Mean CV Accuracy",
+                f"{scores.mean() * 100:.2f}%"
+            )
+
+            st.write(
+                "Fold scores:",
+                np.round(scores * 100, 2).tolist()
+            )
+
+            st.warning(
+                "These evaluation results describe only the "
+                "simulated dataset. They are not evidence of "
+                "real-world classification performance."
+            )
+
+
+# --------------------------------------------------
+# REFERENCE SCREENING
+# --------------------------------------------------
 
 elif page == "Reference Screening":
 
-    st.header("5. Reference-Based Suitability Screening")
+    st.header("4. Reference Profile Screening")
 
-    st.write(
-        "Reference profiles for DW, LD, GC and FC "
-        "must be validated before suitability decisions."
-    )
+    if model_ready:
 
-    st.warning(
-        "No validated reference database is currently connected."
-    )
+        st.write(
+            "Category-specific profiles calculated from "
+            "the demonstration dataset."
+        )
 
-    st.info(
-        "Current screening status: Further Testing Required"
-    )
+        reference = dataset.groupby(TARGET)[FEATURES].agg(
+            ["mean", "std", "min", "max"]
+        )
 
-elif page == "Reports":
-
-    st.header("6. Sample Analysis Report")
-
-    if st.session_state.sample:
-
-        st.write("Sample Information")
         st.dataframe(
-            pd.DataFrame([st.session_state.sample]),
+            reference,
             use_container_width=True
         )
 
-        buffer = BytesIO()
-        pdf = canvas.Canvas(buffer, pagesize=A4)
-
-        pdf.setTitle("Unknown Cleaning Product Report")
-
-        pdf.setFont("Helvetica-Bold", 16)
-        pdf.drawString(50, 800, "Unknown Cleaning Product Report")
-
-        pdf.setFont("Helvetica", 11)
-
-        y = 760
-
-        for key, value in st.session_state.sample.items():
-            pdf.drawString(50, y, f"{key}: {value}")
-            y -= 25
-
-        pdf.drawString(
-            50, y - 10,
-            "Final Status: Further Testing Required"
+        st.warning(
+            "These are demo reference profiles, not validated "
+            "manufacturer specifications or regulatory limits."
         )
 
-        pdf.drawString(
-            50, y - 35,
-            "No validated reference comparison or ML prediction."
+    result = st.session_state.get("sample_result")
+
+    if result:
+
+        st.subheader("Unknown Sample Screening")
+
+        st.write(
+            "Last predicted category:",
+            CATEGORY_NAMES.get(
+                result["Predicted_Category"],
+                result["Predicted_Category"]
+            )
         )
 
-        pdf.save()
-        buffer.seek(0)
+        st.info(
+            "Screening status: FURTHER TESTING REQUIRED"
+        )
 
-        st.download_button(
-            "Download PDF Report",
-            data=buffer,
-            file_name="Unknown_Product_Report.pdf",
-            mime="application/pdf"
+        st.write(
+            "No final Suitable / Not Suitable decision is "
+            "issued because validated reference limits are "
+            "not currently available."
         )
 
     else:
-        st.warning(
-            "Please save sample measurements before generating a report."
+
+        st.info(
+            "Analyse an unknown sample first to view its "
+            "screening information."
         )
+
+
+# --------------------------------------------------
+# PDF REPORTS
+# --------------------------------------------------
+
+elif page == "Reports":
+
+    st.header("5. Generate Screening Report")
+
+    result = st.session_state.get("sample_result")
+
+    if result:
+
+        st.subheader("Sample Information")
+
+        st.write(result)
+
+        if st.button("Generate PDF Report"):
+
+            buffer = BytesIO()
+
+            pdf = canvas.Canvas(
+                buffer,
+                pagesize=A4
+            )
+
+            width, height = A4
+
+            y = height - 60
+
+            pdf.setFont("Helvetica-Bold", 16)
+
+            pdf.drawString(
+                50,
+                y,
+                "UNKNOWN CLEANING PRODUCT SCREENING"
+            )
+
+            y -= 45
+
+            pdf.setFont("Helvetica", 11)
+
+            report_lines = [
+                f"Report Date: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+                f"Sample ID: {result['Sample_ID']}",
+                f"pH: {result['pH']}",
+                f"EC: {result['EC']} uS/cm",
+                f"Density: {result['Density']} g/mL",
+                " ",
+                "DEMO ML PREDICTION",
+                " ",
+                "Predicted Category: " + CATEGORY_NAMES.get(
+                    result["Predicted_Category"],
+                    str(result["Predicted_Category"])
+                ),
+                f"Model Confidence: {result['Confidence']:.2f}%",
+                " ",
+                "SCREENING STATUS",
+                "FURTHER TESTING REQUIRED",
+                " ",
+                "IMPORTANT LIMITATION",
+                "The training dataset is simulated demonstration data.",
+                "This result is not a validated product identification.",
+                "No safety, quality, adulteration or regulatory conclusion",
+                "can be made from this demonstration prediction.",
+                " ",
+                "FTIR ingredient identification is not performed."
+            ]
+
+            for line in report_lines:
+
+                pdf.drawString(50, y, line)
+
+                y -= 22
+
+                if y < 60:
+                    pdf.showPage()
+                    y = height - 60
+                    pdf.setFont("Helvetica", 11)
+
+            pdf.save()
+
+            buffer.seek(0)
+
+            st.download_button(
+                "Download PDF Report",
+                data=buffer,
+                file_name="Cleaning_Product_Screening_Report.pdf",
+                mime="application/pdf"
+            )
+
+    else:
+
+        st.info(
+            "Please analyse an unknown sample before "
+            "generating a report."
+        )
+
+
+# --------------------------------------------------
+# FOOTER
+# --------------------------------------------------
 
 st.divider()
 
 st.caption(
-    "Research prototype | Unknown Cleaning Product Screening System"
+    "Research Demonstration Application | "
+    "Not a certified product testing system"
 )
